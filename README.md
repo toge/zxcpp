@@ -21,7 +21,7 @@
 - `CompressionFailed`
 - `DecompressionFailed`
 - `InvalidBufferSize`
-- `ChecksumMismatch`
+- `ChecksumMismatch`（チェックサム検証が有効なとき、ブロックのチェックサムかアーカイブの digest が一致しない）
 
 ## 必要環境
 
