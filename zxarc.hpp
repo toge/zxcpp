@@ -198,8 +198,46 @@ struct Footer {
   std::uint64_t cd_offset = 0;   ///< 圧縮フレームサイズ (=CD開始位置)
   std::uint64_t cd_size = 0;     ///< CD バイト数
   std::uint64_t total_decomp = 0; ///< 連結生データの総サイズ
-  std::uint32_t flags = 0;       ///< bit0: zxc checksum 有効
+  std::uint32_t flags = 0;       ///< bit0: checksum, bit1-3: level, bit4-7: block_size code
 };
+
+/**
+ * @brief 作成オプションをフッタ flags にエンコードする
+ * @param opt 作成オプション
+ * @return flags 値
+ */
+[[nodiscard]] inline auto encode_flags(Options const& opt) noexcept -> std::uint32_t {
+  auto flags = opt.checksum ? 1u : 0u;
+  flags |= (static_cast<std::uint32_t>(opt.level) & 0x7u) << 1;
+  if (opt.block_size != 0) {
+    for (auto exp = 12u; exp <= 21u; ++exp) {
+      if (opt.block_size == (std::size_t{1} << exp)) {
+        flags |= ((exp - 11u) & 0xFu) << 4;
+        break;
+      }
+    }
+  }
+  return flags;
+}
+
+/**
+ * @brief フッタ flags から作成オプションを復元する
+ * @param flags フッタの flags 値
+ * @return 作成オプション (未指定の旧アーカイブは既定値)
+ */
+[[nodiscard]] inline auto decode_options(std::uint32_t const flags) noexcept -> Options {
+  auto opt = Options{};
+  opt.checksum = (flags & 1u) != 0u;
+  auto const level = (flags >> 1) & 0x7u;
+  if (level >= 1u && level <= 7u) {
+    opt.level = static_cast<int>(level);
+  }
+  auto const block_code = (flags >> 4) & 0xFu;
+  if (block_code >= 1u && block_code <= 10u) {
+    opt.block_size = std::size_t{1} << (block_code + 11u);
+  }
+  return opt;
+}
 
 /**
  * @brief 末尾フッタをパース・検証する
@@ -404,7 +442,7 @@ template <ByteRange R>
   detail::store64(footer, cd_offset);
   detail::store64(footer, static_cast<std::uint64_t>(cd.size()));
   detail::store64(footer, static_cast<std::uint64_t>(raw.size()));
-  detail::store32(footer, opt.checksum ? 1u : 0u);
+  detail::store32(footer, detail::encode_flags(opt));
   detail::store32(footer, crc32(footer.data(), footer.size()));
   arc.insert(arc.end(), footer.begin(), footer.end());
   return arc;
@@ -552,7 +590,7 @@ template <ByteRange R = std::span<std::uint8_t const>>
  * @return 新しいアーカイブ、またはエラー
  */
 template <ByteRange R = std::span<std::uint8_t const>>
-[[nodiscard]] inline auto add(R const& archive, std::vector<FileData> const& files, Options const& opt = {})
+[[nodiscard]] inline auto add(R const& archive, std::vector<FileData> const& files, Options const& opt)
     -> std::expected<std::vector<std::uint8_t>, Error> {
   auto cur = extract_all(archive);
   if (!cur) {
@@ -578,6 +616,22 @@ template <ByteRange R = std::span<std::uint8_t const>>
 }
 
 /**
+ * @brief 既存アーカイブの圧縮オプションを引き継いでファイルを追加する
+ * @param archive 既存アーカイブ
+ * @param files 追加ファイル一覧
+ * @return 新しいアーカイブ、またはエラー
+ */
+template <ByteRange R = std::span<std::uint8_t const>>
+[[nodiscard]] inline auto add(R const& archive, std::vector<FileData> const& files)
+    -> std::expected<std::vector<std::uint8_t>, Error> {
+  auto footer = detail::parse_footer(archive);
+  if (!footer) {
+    return std::unexpected(footer.error());
+  }
+  return add(archive, files, detail::decode_options(footer->flags));
+}
+
+/**
  * @brief 既存アーカイブからファイルを削除する (全体再構築)
  * @param archive 既存アーカイブ
  * @param names 削除するエントリ名一覧 (存在しない名は無視)
@@ -585,7 +639,7 @@ template <ByteRange R = std::span<std::uint8_t const>>
  * @return 新しいアーカイブ、またはエラー
  */
 template <ByteRange R = std::span<std::uint8_t const>>
-[[nodiscard]] inline auto remove(R const& archive, std::vector<std::string> const& names, Options const& opt = {})
+[[nodiscard]] inline auto remove(R const& archive, std::vector<std::string> const& names, Options const& opt)
     -> std::expected<std::vector<std::uint8_t>, Error> {
   auto cur = extract_all(archive);
   if (!cur) {
@@ -606,6 +660,22 @@ template <ByteRange R = std::span<std::uint8_t const>>
     }
   }
   return create(kept, opt);
+}
+
+/**
+ * @brief 既存アーカイブの圧縮オプションを引き継いでファイルを削除する
+ * @param archive 既存アーカイブ
+ * @param names 削除するエントリ名一覧 (存在しない名は無視)
+ * @return 新しいアーカイブ、またはエラー
+ */
+template <ByteRange R = std::span<std::uint8_t const>>
+[[nodiscard]] inline auto remove(R const& archive, std::vector<std::string> const& names)
+    -> std::expected<std::vector<std::uint8_t>, Error> {
+  auto footer = detail::parse_footer(archive);
+  if (!footer) {
+    return std::unexpected(footer.error());
+  }
+  return remove(archive, names, detail::decode_options(footer->flags));
 }
 
 /**
