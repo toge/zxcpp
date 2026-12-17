@@ -239,8 +239,6 @@ public:
         checksum_{other.checksum_},
         finishing_{other.finishing_},
         completed_{other.completed_},
-        pending_output_{std::move(other.pending_output_)},
-        pending_output_offset_{other.pending_output_offset_},
         cs_{other.cs_} {
     other.cs_ = nullptr;
   }
@@ -255,8 +253,6 @@ public:
     checksum_               = other.checksum_;
     finishing_              = other.finishing_;
     completed_              = other.completed_;
-    pending_output_         = std::move(other.pending_output_);
-    pending_output_offset_  = other.pending_output_offset_;
     cs_                     = other.cs_;
     other.cs_               = nullptr;
     return *this;
@@ -290,43 +286,27 @@ public:
       return std::unexpected(Error::CompressionFailed);
     }
 
-    // pending がある場合は drain する
-    auto drained = std::size_t{0};
-    if (!pending_output_.empty()) {
-      drained = drain_pending(output);
-      if (drained == output.size()) {
-        return StreamResult{0, drained, StreamState::OutputBufferFull};
-      }
-    }
-
     // 出力バッファに余裕があれば新しい入力を処理
-    auto consumed = std::size_t{0};
     if (input_size > 0) {
-      auto out_sub = output.subspan(drained);
-      auto in = zxc_inbuf_t{input_data, input_size, 0};
-      auto out = zxc_outbuf_t{out_sub.data(), out_sub.size(), 0};
+      auto in  = zxc_inbuf_t{input_data, input_size, 0};
+      auto out = zxc_outbuf_t{output.data(), output.size(), 0};
 
       auto const result = zxc_cstream_compress(cs_, &out, &in);
       if (result < 0) {
         return std::unexpected(Error::CompressionFailed);
       }
 
-      consumed = in.pos;
-
+      // out に書かれた分は既に呼び出し側のバッファ上にあるので、そのまま数える
       if (result > 0) {
-        // 出力バッファが满了、新しいデータを pending に保存
-        // caller には drain した分だけ返す (新しいデータは次回の drain で返す)
-        pending_output_.assign(out_sub.data(), out_sub.data() + out.pos);
-        pending_output_offset_ = 0;
-        return StreamResult{consumed, drained, StreamState::OutputBufferFull};
+        // ストリーム内部に未出力データが残っている
+        return StreamResult{in.pos, out.pos, StreamState::OutputBufferFull};
       }
 
-      return StreamResult{consumed, drained + out.pos, StreamState::Ok};
+      return StreamResult{in.pos, out.pos, StreamState::Ok};
     }
 
     if (finishing_ && !completed_) {
-      auto out_sub = output.subspan(drained);
-      auto out = zxc_outbuf_t{out_sub.data(), out_sub.size(), 0};
+      auto out = zxc_outbuf_t{output.data(), output.size(), 0};
 
       auto const result = zxc_cstream_end(cs_, &out);
       if (result < 0) {
@@ -334,21 +314,14 @@ public:
       }
 
       if (result > 0) {
-        pending_output_.assign(out_sub.data(), out_sub.data() + out.pos);
-        pending_output_offset_ = 0;
-        return StreamResult{0, drained, StreamState::OutputBufferFull};
+        return StreamResult{0, out.pos, StreamState::OutputBufferFull};
       }
 
       completed_ = true;
-      auto const total = drained + out.pos;
-      if (total > 0) {
-        return StreamResult{0, total, StreamState::Ok};
+      if (out.pos > 0) {
+        return StreamResult{0, out.pos, StreamState::Ok};
       }
       return StreamResult{0, 0, StreamState::Completed};
-    }
-
-    if (drained > 0) {
-      return StreamResult{0, drained, StreamState::Ok};
     }
 
     if (finishing_) {
@@ -372,31 +345,12 @@ public:
   [[nodiscard]] auto is_completed() const noexcept -> bool { return completed_; }
 
 private:
-  auto drain_pending(std::span<std::uint8_t> const out) noexcept -> std::size_t {
-    auto const available = pending_output_.size() - pending_output_offset_;
-    auto const writable = std::min(available, out.size());
-    if (writable != 0) {
-      std::copy_n(pending_output_.data() + static_cast<std::ptrdiff_t>(pending_output_offset_), writable, out.data());
-      pending_output_offset_ += writable;
-    }
-
-    if (pending_output_offset_ == pending_output_.size()) {
-      pending_output_.clear();
-      pending_output_offset_ = 0;
-    }
-
-    return writable;
-  }
-
   std::size_t chunk_size_ = 4u * 1024u;
   int level_ = 3;
   bool checksum_ = false;
 
   bool finishing_ = false;
   bool completed_ = false;
-
-  std::vector<std::uint8_t> pending_output_{};
-  std::size_t pending_output_offset_ = 0;
 
   zxc_cstream* cs_ = nullptr;
 };
@@ -435,8 +389,6 @@ public:
   StreamDecompressor(StreamDecompressor&& other) noexcept
       : checksum_{other.checksum_},
         completed_{other.completed_},
-        pending_output_{std::move(other.pending_output_)},
-        pending_output_offset_{other.pending_output_offset_},
         ds_{other.ds_} {
     other.ds_ = nullptr;
   }
@@ -448,8 +400,6 @@ public:
     zxc_dstream_free(ds_);
     checksum_                = other.checksum_;
     completed_               = other.completed_;
-    pending_output_          = std::move(other.pending_output_);
-    pending_output_offset_   = other.pending_output_offset_;
     ds_                      = other.ds_;
     other.ds_                = nullptr;
     return *this;
@@ -484,49 +434,32 @@ public:
       return StreamResult{0, 0, StreamState::Completed};
     }
 
-    // pending がある場合は drain する
-    auto drained = std::size_t{0};
-    if (!pending_output_.empty()) {
-      drained = drain_pending(output);
-      if (drained == output.size()) {
-        return StreamResult{0, drained, StreamState::OutputBufferFull};
-      }
-    }
-
     // 出力バッファに余裕があれば新しい入力を処理
-    auto consumed = std::size_t{0};
     if (input_size > 0) {
-      auto out_sub = output.subspan(drained);
-      auto in = zxc_inbuf_t{input_data, input_size, 0};
-      auto out = zxc_outbuf_t{out_sub.data(), out_sub.size(), 0};
+      auto in  = zxc_inbuf_t{input_data, input_size, 0};
+      auto out = zxc_outbuf_t{output.data(), output.size(), 0};
 
       auto const result = zxc_dstream_decompress(ds_, &out, &in);
       if (result < 0) {
         return std::unexpected(decompress_error(static_cast<int>(result)));
       }
 
-      consumed = in.pos;
-
       if (zxc_dstream_finished(ds_)) {
         completed_ = true;
-        return StreamResult{consumed, drained + out.pos, StreamState::Completed};
+        return StreamResult{in.pos, out.pos, StreamState::Completed};
       }
 
-      if (result > 0) {
-        pending_output_.assign(out_sub.data(), out_sub.data() + out.pos);
-        pending_output_offset_ = 0;
-        return StreamResult{consumed, drained, StreamState::OutputBufferFull};
+      // zxc の戻り値 >0 は「書いたバイト数」であり「出力満杯」ではない。
+      // 満杯かどうかは out.pos で判定する。
+      if (out.pos == out.size) {
+        return StreamResult{in.pos, out.pos, StreamState::OutputBufferFull};
       }
 
-      if (consumed > 0 || out.pos > 0 || drained > 0) {
-        return StreamResult{consumed, drained + out.pos, StreamState::Ok};
+      if (in.pos > 0 || out.pos > 0) {
+        return StreamResult{in.pos, out.pos, StreamState::Ok};
       }
 
       return StreamResult{0, 0, StreamState::NeedMoreInput};
-    }
-
-    if (drained > 0) {
-      return StreamResult{0, drained, StreamState::Ok};
     }
 
     // 入力なしで進展がないのに完了していない = 切り詰め
@@ -540,27 +473,8 @@ public:
   [[nodiscard]] auto is_completed() const noexcept -> bool { return completed_; }
 
 private:
-  auto drain_pending(std::span<std::uint8_t> const out) noexcept -> std::size_t {
-    auto const available = pending_output_.size() - pending_output_offset_;
-    auto const writable = std::min(available, out.size());
-    if (writable != 0) {
-      std::copy_n(pending_output_.data() + static_cast<std::ptrdiff_t>(pending_output_offset_), writable, out.data());
-      pending_output_offset_ += writable;
-    }
-
-    if (pending_output_offset_ == pending_output_.size()) {
-      pending_output_.clear();
-      pending_output_offset_ = 0;
-    }
-
-    return writable;
-  }
-
   bool checksum_ = false;
   bool completed_ = false;
-
-  std::vector<std::uint8_t> pending_output_{};
-  std::size_t pending_output_offset_ = 0;
 
   zxc_dstream* ds_ = nullptr;
 };
