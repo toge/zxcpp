@@ -242,7 +242,8 @@ zxarc::extract_to_file(loaded.value(), "a.txt", "out/a.txt");
 ```
 
 レイアウト: `[zxc単一フレーム(seekable)] [CD: "ZXAR"] [footer 36B: "ZXAE"]`。
-利用側 CMake: `target_link_libraries(your_target PRIVATE zxarc::zxarc)`。
+利用側 CMake: `target_link_libraries(your_target PRIVATE zxcpp::zxarc)`。
+(`zxarc::zxarc` は `add_subdirectory` 時の ALIAS で、インストール後は `zxcpp::zxarc` になります)
 
 ## テスト構成メモ
 
