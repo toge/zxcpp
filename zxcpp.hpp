@@ -518,7 +518,8 @@ public:
       return StreamResult{0, drained, StreamState::Ok};
     }
 
-    return StreamResult{0, 0, StreamState::NeedMoreInput};
+    // 入力なしで進展がないのに完了していない = 切り詰め
+    return std::unexpected(Error::DecompressionFailed);
   }
 
   /**
