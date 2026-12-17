@@ -1,6 +1,7 @@
 #ifndef __ZXARC_HPP__
 #define __ZXARC_HPP__
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -8,10 +9,12 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <vector>
