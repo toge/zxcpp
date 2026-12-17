@@ -66,11 +66,18 @@ enum class Error : std::uint8_t { CompressionFailed, DecompressionFailed, Invali
     return std::unexpected(Error::InvalidBufferSize);
   }
 
-  auto opt = zxc_compress_opts_t{};
-  opt.level = level;
-  opt.checksum_enabled = checksum ? 1 : 0;
+  auto* const cctx = zxc_create_cctx();
+  if (cctx == nullptr) {
+    return std::unexpected(Error::CompressionFailed);
+  }
+  if (zxc_cctx_set_param(cctx, ZXC_C_LEVEL, level) != ZXC_OK ||
+      zxc_cctx_set_param(cctx, ZXC_C_CHECKSUM, checksum ? 1 : 0) != ZXC_OK) {
+    zxc_free_cctx(cctx);
+    return std::unexpected(Error::CompressionFailed);
+  }
 
-  auto const result = zxc_compress(src.data(), src.size(), dst.data(), dst.size(), &opt);
+  auto const result = zxc_compress_cctx(cctx, src.data(), src.size(), dst.data(), dst.size());
+  zxc_free_cctx(cctx);
   if (result < 0) {
     return std::unexpected(Error::CompressionFailed);
   }
@@ -94,10 +101,17 @@ enum class Error : std::uint8_t { CompressionFailed, DecompressionFailed, Invali
     return std::unexpected(Error::InvalidBufferSize);
   }
 
-  auto opt = zxc_decompress_opts_t{};
-  opt.checksum_enabled = checksum ? 1 : 0;
+  auto* const dctx = zxc_create_dctx();
+  if (dctx == nullptr) {
+    return std::unexpected(Error::DecompressionFailed);
+  }
+  if (zxc_dctx_set_param(dctx, ZXC_D_CHECKSUM, checksum ? 1 : 0) != ZXC_OK) {
+    zxc_free_dctx(dctx);
+    return std::unexpected(Error::DecompressionFailed);
+  }
 
-  auto const result = zxc_decompress(src.data(), src.size(), dst.data(), dst.size(), &opt);
+  auto const result = zxc_decompress_dctx(dctx, src.data(), src.size(), dst.data(), dst.size());
+  zxc_free_dctx(dctx);
   if (result < 0) {
     return std::unexpected(Error::DecompressionFailed);
   }
@@ -190,11 +204,18 @@ public:
    */
   explicit StreamCompressor(Options const& options)
       : chunk_size_{options.chunk_size}, level_{options.level}, checksum_{options.checksum} {
-    auto opt = zxc_compress_opts_t{};
-    opt.block_size = chunk_size_;
-    opt.level = level_;
-    opt.checksum_enabled = checksum_ ? 1 : 0;
-    cs_ = zxc_cstream_create(&opt);
+    auto* const cfg = zxc_create_cctx();
+    if (cfg == nullptr) {
+      return;
+    }
+    if (zxc_cctx_set_param(cfg, ZXC_C_LEVEL, level_) != ZXC_OK ||
+        zxc_cctx_set_param(cfg, ZXC_C_BLOCK_SIZE, static_cast<std::int64_t>(chunk_size_)) != ZXC_OK ||
+        zxc_cctx_set_param(cfg, ZXC_C_CHECKSUM, checksum_ ? 1 : 0) != ZXC_OK) {
+      zxc_free_cctx(cfg);
+      return;
+    }
+    cs_ = zxc_cstream_create(cfg);
+    zxc_free_cctx(cfg);
   }
 
   StreamCompressor(StreamCompressor const&) = delete;
@@ -385,9 +406,16 @@ public:
 
   explicit StreamDecompressor(Options const& options)
       : checksum_{options.checksum} {
-    auto opt = zxc_decompress_opts_t{};
-    opt.checksum_enabled = checksum_ ? 1 : 0;
-    ds_ = zxc_dstream_create(&opt);
+    auto* const cfg = zxc_create_dctx();
+    if (cfg == nullptr) {
+      return;
+    }
+    if (zxc_dctx_set_param(cfg, ZXC_D_CHECKSUM, checksum_ ? 1 : 0) != ZXC_OK) {
+      zxc_free_dctx(cfg);
+      return;
+    }
+    ds_ = zxc_dstream_create(cfg);
+    zxc_free_dctx(cfg);
   }
 
   StreamDecompressor(StreamDecompressor const&) = delete;

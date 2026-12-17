@@ -298,17 +298,29 @@ template <ByteRange R>
  */
 [[nodiscard]] inline auto compress_frame(std::span<std::uint8_t const> const raw, Options const& opt)
     -> std::expected<std::vector<std::uint8_t>, Error> {
-  auto copt = zxc_compress_opts_t{};
-  copt.level = opt.level;
-  copt.checksum_enabled = opt.checksum ? 1 : 0;
-  copt.seekable = 1; // 途中解凍に必須のため固定
-  if (opt.block_size != 0) {
-    copt.block_size = opt.block_size;
+  auto* const cctx = zxc_create_cctx();
+  if (cctx == nullptr) {
+    return std::unexpected(Error::CompressionFailed);
+  }
+  auto ok = zxc_cctx_set_param(cctx, ZXC_C_LEVEL, opt.level) == ZXC_OK;
+  if (ok && opt.block_size != 0) {
+    ok = zxc_cctx_set_param(cctx, ZXC_C_BLOCK_SIZE, static_cast<std::int64_t>(opt.block_size)) == ZXC_OK;
+  }
+  if (ok) {
+    ok = zxc_cctx_set_param(cctx, ZXC_C_CHECKSUM, opt.checksum ? 1 : 0) == ZXC_OK;
+  }
+  if (ok) {
+    ok = zxc_cctx_set_param(cctx, ZXC_C_SEEKABLE, 1) == ZXC_OK;
+  }
+  if (!ok) {
+    zxc_free_cctx(cctx);
+    return std::unexpected(Error::CompressionFailed);
   }
   auto const bound = static_cast<std::size_t>(zxc_compress_bound(raw.size()));
   auto dst = std::vector<std::uint8_t>(bound);
   auto const* const src = raw.empty() ? dst.data() : raw.data(); // 空入力でも有効なポインタを渡す
-  auto const r = zxc_compress(src, raw.size(), dst.data(), dst.size(), &copt);
+  auto const r = zxc_compress_cctx(cctx, src, raw.size(), dst.data(), dst.size());
+  zxc_free_cctx(cctx);
   if (r < 0) {
     return std::unexpected(Error::CompressionFailed);
   }
@@ -426,9 +438,16 @@ template <ByteRange R = std::span<std::uint8_t const>>
   if (total == 0) {
     return out;
   }
-  auto dopt = zxc_decompress_opts_t{};
-  dopt.checksum_enabled = checksum ? 1 : 0;
-  auto const r = zxc_decompress(frame.data(), frame.size(), out.data(), out.size(), &dopt);
+  auto* const dctx = zxc_create_dctx();
+  if (dctx == nullptr) {
+    return std::unexpected(Error::DecompressionFailed);
+  }
+  if (zxc_dctx_set_param(dctx, ZXC_D_CHECKSUM, checksum ? 1 : 0) != ZXC_OK) {
+    zxc_free_dctx(dctx);
+    return std::unexpected(Error::DecompressionFailed);
+  }
+  auto const r = zxc_decompress_dctx(dctx, frame.data(), frame.size(), out.data(), out.size());
+  zxc_free_dctx(dctx);
   if (r < 0) {
     return std::unexpected(Error::DecompressionFailed);
   }
