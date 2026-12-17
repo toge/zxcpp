@@ -231,7 +231,8 @@ template <ByteRange R>
       .total_decomp = load64(f + 20),
       .flags = load32(f + 28),
   };
-  if (out.cd_offset + out.cd_size + kFooterSize != n) {
+  auto const payload_end = static_cast<std::uint64_t>(n - kFooterSize);
+  if (out.cd_offset > payload_end || out.cd_size != payload_end - out.cd_offset) {
     return std::unexpected(Error::BadFooter);
   }
   return out;
