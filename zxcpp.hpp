@@ -286,8 +286,8 @@ public:
       return std::unexpected(Error::CompressionFailed);
     }
 
-    // 出力バッファに余裕があれば新しい入力を処理
-    if (input_size > 0) {
+    // 入力を処理する。finish 後でなければ、入力が空でも内部の未出力分をドレインする
+    if (!finishing_) {
       auto in  = zxc_inbuf_t{input_data, input_size, 0};
       auto out = zxc_outbuf_t{output.data(), output.size(), 0};
 
@@ -302,34 +302,30 @@ public:
         return StreamResult{in.pos, out.pos, StreamState::OutputBufferFull};
       }
 
-      return StreamResult{in.pos, out.pos, StreamState::Ok};
-    }
-
-    if (finishing_ && !completed_) {
-      auto out = zxc_outbuf_t{output.data(), output.size(), 0};
-
-      auto const result = zxc_cstream_end(cs_, &out);
-      if (result < 0) {
-        return std::unexpected(Error::CompressionFailed);
+      if (in.pos > 0 || out.pos > 0) {
+        return StreamResult{in.pos, out.pos, StreamState::Ok};
       }
 
-      if (result > 0) {
-        return StreamResult{0, out.pos, StreamState::OutputBufferFull};
-      }
-
-      completed_ = true;
-      if (out.pos > 0) {
-        return StreamResult{0, out.pos, StreamState::Ok};
-      }
-      return StreamResult{0, 0, StreamState::Completed};
+      return StreamResult{0, 0, StreamState::NeedMoreInput};
     }
 
-    if (finishing_) {
-      completed_ = true;
-      return StreamResult{0, 0, StreamState::Completed};
+    // finishing_ && input_size == 0: 終端処理
+    auto out = zxc_outbuf_t{output.data(), output.size(), 0};
+
+    auto const result = zxc_cstream_end(cs_, &out);
+    if (result < 0) {
+      return std::unexpected(Error::CompressionFailed);
     }
 
-    return StreamResult{0, 0, StreamState::NeedMoreInput};
+    if (result > 0) {
+      return StreamResult{0, out.pos, StreamState::OutputBufferFull};
+    }
+
+    completed_ = true;
+    if (out.pos > 0) {
+      return StreamResult{0, out.pos, StreamState::Ok};
+    }
+    return StreamResult{0, 0, StreamState::Completed};
   }
 
   /**
@@ -434,36 +430,36 @@ public:
       return StreamResult{0, 0, StreamState::Completed};
     }
 
-    // 出力バッファに余裕があれば新しい入力を処理
-    if (input_size > 0) {
-      auto in  = zxc_inbuf_t{input_data, input_size, 0};
-      auto out = zxc_outbuf_t{output.data(), output.size(), 0};
+    auto in  = zxc_inbuf_t{input_data, input_size, 0};
+    auto out = zxc_outbuf_t{output.data(), output.size(), 0};
 
-      auto const result = zxc_dstream_decompress(ds_, &out, &in);
-      if (result < 0) {
-        return std::unexpected(decompress_error(static_cast<int>(result)));
-      }
+    // 入力が空でも呼ぶ: zxc 内部に未出力の展開済みデータが残っていればドレインされる
+    auto const result = zxc_dstream_decompress(ds_, &out, &in);
+    if (result < 0) {
+      return std::unexpected(decompress_error(static_cast<int>(result)));
+    }
 
-      if (zxc_dstream_finished(ds_)) {
-        completed_ = true;
-        return StreamResult{in.pos, out.pos, StreamState::Completed};
-      }
+    if (zxc_dstream_finished(ds_)) {
+      completed_ = true;
+      return StreamResult{in.pos, out.pos, StreamState::Completed};
+    }
 
-      // zxc の戻り値 >0 は「書いたバイト数」であり「出力満杯」ではない。
-      // 満杯かどうかは out.pos で判定する。
-      if (out.pos == out.size) {
-        return StreamResult{in.pos, out.pos, StreamState::OutputBufferFull};
-      }
+    // zxc の戻り値 >0 は「書いたバイト数」であり「出力満杯」ではない。
+    // 満杯かどうかは out.pos で判定する。
+    if (out.pos == out.size) {
+      return StreamResult{in.pos, out.pos, StreamState::OutputBufferFull};
+    }
 
-      if (in.pos > 0 || out.pos > 0) {
-        return StreamResult{in.pos, out.pos, StreamState::Ok};
-      }
-
-      return StreamResult{0, 0, StreamState::NeedMoreInput};
+    if (in.pos > 0 || out.pos > 0) {
+      return StreamResult{in.pos, out.pos, StreamState::Ok};
     }
 
     // 入力なしで進展がないのに完了していない = 切り詰め
-    return std::unexpected(Error::DecompressionFailed);
+    if (input_size == 0) {
+      return std::unexpected(Error::DecompressionFailed);
+    }
+
+    return StreamResult{0, 0, StreamState::NeedMoreInput};
   }
 
   /**
