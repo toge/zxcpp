@@ -44,6 +44,15 @@ static_assert(!ByteRange<std::vector<std::uint16_t>>);
 enum class Error : std::uint8_t { CompressionFailed, DecompressionFailed, InvalidBufferSize, ChecksumMismatch };
 
 /**
+ * @brief zxc の展開エラーコードを zxcpp::Error に変換する
+ * @param code zxc_error_t の値 (負)
+ * @return チェックサム不一致なら ChecksumMismatch、それ以外は DecompressionFailed
+ */
+[[nodiscard]] inline auto decompress_error(int const code) noexcept -> Error {
+  return code == ZXC_ERROR_BAD_CHECKSUM ? Error::ChecksumMismatch : Error::DecompressionFailed;
+}
+
+/**
  * @brief 圧縮後の最大サイズを見積もる
  * @param src_size 入力データサイズ
  * @return 圧縮後の最大サイズ (バイト単位)
@@ -116,7 +125,7 @@ enum class Error : std::uint8_t { CompressionFailed, DecompressionFailed, Invali
   auto const result = zxc_decompress_dctx(dctx, src.data(), src.size(), dst.data(), dst.size());
   zxc_free_dctx(dctx);
   if (result < 0) {
-    return std::unexpected(Error::DecompressionFailed);
+    return std::unexpected(decompress_error(static_cast<int>(result)));
   }
 
   return static_cast<std::size_t>(result);
@@ -191,7 +200,7 @@ public:
    */
   struct Options {
     std::size_t chunk_size = static_cast<std::size_t>(4u) * 1024u; ///< チャンクサイズ (ブロックサイズ)
-    int level = 3;                                                 ///< 圧縮レベル (1-6)
+    int level = 3;                                                 ///< 圧縮レベル (1-7)
     bool checksum = false;                                         ///< チェックサムを有効にするかどうか
   };
 
@@ -400,7 +409,6 @@ private:
 class StreamDecompressor {
 public:
   struct Options {
-    std::size_t chunk_size = static_cast<std::size_t>(4u) * 1024u;
     bool checksum = false;
   };
 
@@ -494,7 +502,7 @@ public:
 
       auto const result = zxc_dstream_decompress(ds_, &out, &in);
       if (result < 0) {
-        return std::unexpected(Error::DecompressionFailed);
+        return std::unexpected(decompress_error(static_cast<int>(result)));
       }
 
       consumed = in.pos;
