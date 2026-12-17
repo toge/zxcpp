@@ -257,6 +257,10 @@ template <ByteRange R>
     return std::unexpected(Error::BadArchive);
   }
   auto const count = load32(cd + 6);
+  // 各エントリは最低 2B(名前長) + 32B(固定部) = 34B
+  if (count > (footer.cd_size - 10) / 34) {
+    return std::unexpected(Error::BadArchive);
+  }
   auto entries = std::vector<EntryInfo>{};
   entries.reserve(count);
   auto pos = std::size_t{10};
@@ -437,10 +441,17 @@ template <ByteRange R = std::span<std::uint8_t const>>
 [[nodiscard]] inline auto decompress_full(
     std::span<std::uint8_t const> const frame, std::uint64_t const total, bool const checksum)
     -> std::expected<std::vector<std::uint8_t>, Error> {
-  auto out = std::vector<std::uint8_t>(static_cast<std::size_t>(total));
   if (total == 0) {
-    return out;
+    return std::vector<std::uint8_t>{};
   }
+  if (static_cast<std::uint64_t>(static_cast<std::size_t>(total)) != total) {
+    return std::unexpected(Error::DecompressionFailed);
+  }
+  auto const actual = zxc_get_decompressed_size(frame.data(), frame.size());
+  if (actual != total) {
+    return std::unexpected(Error::DecompressionFailed);
+  }
+  auto out = std::vector<std::uint8_t>(static_cast<std::size_t>(total));
   auto* const dctx = zxc_create_dctx();
   if (dctx == nullptr) {
     return std::unexpected(Error::DecompressionFailed);
@@ -496,14 +507,21 @@ template <ByteRange R = std::span<std::uint8_t const>>
   if (h == nullptr) {
     return std::unexpected(Error::SeekableError);
   }
+  auto const actual = zxc_seekable_get_decompressed_size(h);
+  if (actual != footer->total_decomp
+      || found->offset > actual
+      || found->size > actual - found->offset
+      || static_cast<std::uint64_t>(static_cast<std::size_t>(found->size)) != found->size) {
+    zxc_seekable_free(h);
+    return std::unexpected(Error::DecompressionFailed);
+  }
   auto out = std::vector<std::uint8_t>(static_cast<std::size_t>(found->size));
   auto const r = zxc_seekable_decompress_range(
       h, out.data(), out.size(), found->offset, static_cast<std::size_t>(found->size));
   zxc_seekable_free(h);
-  if (r < 0) {
+  if (r < 0 || static_cast<std::uint64_t>(r) != found->size) {
     return std::unexpected(Error::DecompressionFailed);
   }
-  out.resize(static_cast<std::size_t>(r));
   if (crc32(out.data(), out.size()) != found->crc) {
     return std::unexpected(Error::CrcMismatch);
   }
