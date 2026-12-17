@@ -454,7 +454,9 @@ template <ByteRange R = std::span<std::uint8_t const>>
   if (r < 0) {
     return std::unexpected(Error::DecompressionFailed);
   }
-  out.resize(static_cast<std::size_t>(r));
+  if (static_cast<std::uint64_t>(r) != total) {
+    return std::unexpected(Error::DecompressionFailed);
+  }
   return out;
 }
 
@@ -535,6 +537,9 @@ template <ByteRange R = std::span<std::uint8_t const>>
   auto out = std::vector<FileData>{};
   out.reserve(entries->size());
   for (auto const& e : entries.value()) {
+    if (e.offset > full->size() || e.size > full->size() - e.offset) {
+      return std::unexpected(Error::BadArchive);
+    }
     auto fd = FileData{.name = e.name, .data = {}, .mtime = e.mtime, .mode = e.mode};
     fd.data.assign(
         full->begin() + static_cast<std::ptrdiff_t>(e.offset),
