@@ -555,6 +555,10 @@ template <ByteRange R = std::span<std::uint8_t const>>
     return std::unexpected(Error::DecompressionFailed);
   }
   auto out = std::vector<std::uint8_t>(static_cast<std::size_t>(found->size));
+  if (zxc_seekable_set_checksum(h, (footer->flags & 1u) != 0u ? 1 : 0) != ZXC_OK) {
+    zxc_seekable_free(h);
+    return std::unexpected(Error::SeekableError);
+  }
   auto const r = zxc_seekable_decompress_range(
       h, out.data(), out.size(), found->offset, static_cast<std::size_t>(found->size));
   zxc_seekable_free(h);
